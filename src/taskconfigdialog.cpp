@@ -442,7 +442,14 @@ std::optional<TaskConfig> TaskConfigDialog::getTaskConfig()
             taskConfig.procCfg.frm_rate_mul = ui->frameRateMultiplierSpinBox->value();
             taskConfig.procCfg.scn_det_thresh = ui->sceneDetectionThresholdDoubleSpinBox->value();
             video2x::processors::RIFEConfig rifeConfig;
-            rifeConfig.num_threads = 0; // 0 = auto (ncnn uses all CPU cores)
+            // P620 tuning: TTA/UHD off (UHD is a no-op for RIFE v4);
+            // num_threads=1 because librife passes it straight to ncnn
+            // opt.num_threads with no 0->auto handling, and the flownet
+            // runs on Vulkan so extra CPU threads only fight decode/encode.
+            rifeConfig.tta_mode = false;
+            rifeConfig.tta_temporal_mode = false;
+            rifeConfig.uhd_mode = false;
+            rifeConfig.num_threads = 1;
 
             std::optional<QString> rifeModelNameOpt = findRifeModelNameByDisplayName(
                 ui->rifeModelComboBox->currentText());
