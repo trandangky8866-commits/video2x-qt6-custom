@@ -68,7 +68,7 @@ jobs:
 
       - name: Patch libvideo2x NVENC-first encoder
         run: python tools/patch-lib-nvenc.py third_party/video2x/src/encoder.cpp
-        - name: Install Vulkan SDK
+    - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: 1.4.309.0
