@@ -118,10 +118,10 @@ jobs:
             -G "Visual Studio 17 2022" -A x64 `
             -DUSE_SYSTEM_NCNN=OFF -DUSE_SYSTEM_SPDLOG=OFF -DUSE_SYSTEM_BOOST=OFF `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_INSTALL_BINDIR=. `
-            -DCMAKE_INSTALL_LIBDIR=. `
-            -DCMAKE_INSTALL_DATADIR=. `
-            -DCMAKE_INSTALL_INCLUDEDIR=include `
+            "-DCMAKE_INSTALL_BINDIR=." `
+            "-DCMAKE_INSTALL_LIBDIR=." `
+            "-DCMAKE_INSTALL_DATADIR=." `
+            "-DCMAKE_INSTALL_INCLUDEDIR=include" `
             "-DCMAKE_INSTALL_PREFIX=$PWD/third_party/video2x-install"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build-lib --config Release --parallel --target install
