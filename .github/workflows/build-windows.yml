@@ -1,0 +1,211 @@
+# Video2X Qt6 (bản sửa mặc định) — build Windows x64 bằng GitHub Actions
+#
+# Cách dùng: copy file này vào repo video2x-qt6 đã sửa mặc định tại
+#   .github/workflows/build-windows.yml
+# rồi chạy tay ở tab Actions (workflow_dispatch) hoặc push.
+# Repo phải có submodule: third_party/video2x (libvideo2x) + third_party/spdlog.
+# Artifact ra: thư mục portable video2x-qt6/ (exe + Qt DLL + libvideo2x.dll
+# + ffmpeg/ncnn/backend DLL + models/), giải nén chạy thẳng, không cần cài.
+#
+# Pin theo docs + CI upstream tại commit submodule 996b0bfa (GUI 6.4.0):
+#   VS2022, Qt 6.8.1 msvc2022_64 (bản chính thức dùng Qt 6.8.1),
+#   FFmpeg 7.1 full_build-shared (GyanD), ncnn 20240820 windows-vs2022-shared,
+#   Vulkan SDK 1.3.204.0.
+#
+# LƯU Ý runner: từ 06/2026, windows-latest đã chuyển sang Visual Studio 2026.
+# Muốn đúng VS2022 như docs chính thức thì phải ghim windows-2022 như dưới.
+# (Đổi sang windows-latest vẫn có thể build bằng VS2026 vì MSVC STL ABI
+# tương thích ngược, nhưng generator/CMake/ncnn-vs2022 chưa được upstream
+# kiểm chứng trên VS2026 — không dùng cho bản giao khách.)
+
+name: Build Video2X Qt6 Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main, custom-defaults-p620]
+    paths:
+      - "src/**"
+      - "CMakeLists.txt"
+      - ".github/workflows/build-windows.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: "6.8.1"
+  FFMPEG_VERSION: "7.1"
+  NCNN_VERSION: "20240820"
+
+jobs:
+  build:
+    runs-on: windows-2022 # VS2022; xem lưu ý windows-latest ở đầu file
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch submodules + icons from upstream (pinned, repo này không chứa gitlink/binary)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone https://github.com/k4yt3x/video2x.git third_party/video2x
+          git -C third_party/video2x checkout 996b0bfa78dfdf52ef4c3d7307bb6424bbb56e99
+          git -C third_party/video2x submodule update --init --recursive
+          git clone https://github.com/gabime/spdlog.git third_party/spdlog
+          git -C third_party/spdlog checkout 8e5613379f5140fefb0b60412fbf1f5406e7c7f8
+          base=https://raw.githubusercontent.com/k4yt3x/video2x-qt6/4793103301b0e8208813c0b04ef8657744da390d/resources/icons
+          mkdir -p resources/icons
+          curl -fsSL -o resources/icons/video2x.ico "$base/video2x.ico"
+          for sz in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512 1024x1024; do
+            mkdir -p "resources/icons/$sz"
+            curl -fsSL -o "resources/icons/$sz/video2x.png" "$base/$sz/video2x.png"
+          done
+
+      - name: Install Vulkan SDK
+        uses: humbletim/setup-vulkan-sdk@v1.2.0
+        with:
+          vulkan-query-version: 1.3.204.0
+          vulkan-components: Vulkan-Headers, Vulkan-Loader, Glslang, SPIRV-Tools, SPIRV-Headers
+          vulkan-use-cache: true
+
+      - name: Install Qt 6 MSVC 2022 64-bit
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Download FFmpeg shared + ncnn shared (theo docs chính thức)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # FFmpeg cho libvideo2x (third_party/video2x/third_party/ffmpeg-shared)
+          # và cho GUI Qt6 (third_party/ffmpeg-shared) — CMake của cả hai đều
+          # hardcode đường dẫn này, lấy avutil.lib/avcodec.lib (GUI) và
+          # avcodec/avdevice/avfilter/avformat/avutil/swscale.lib (lib).
+          curl.exe -Lo ffmpeg-shared.zip "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/ffmpeg-$env:FFMPEG_VERSION-full_build-shared.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -Path ffmpeg-shared.zip -DestinationPath ffmpeg-extract
+          Move-Item "ffmpeg-extract/ffmpeg-$env:FFMPEG_VERSION-full_build-shared" "third_party/ffmpeg-shared"
+          Copy-Item -Recurse "third_party/ffmpeg-shared" "third_party/video2x/third_party/ffmpeg-shared"
+
+          # ncnn shared bản VS2022 cho libvideo2x
+          # (CMake lib hardcode third_party/ncnn-shared/x64/{lib/ncnn.lib,bin/ncnn.dll})
+          curl.exe -Lo ncnn-shared.zip "https://github.com/Tencent/ncnn/releases/download/$env:NCNN_VERSION/ncnn-$env:NCNN_VERSION-windows-vs2022-shared.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -Path ncnn-shared.zip -DestinationPath ncnn-extract
+          Move-Item "ncnn-extract/ncnn-$env:NCNN_VERSION-windows-vs2022-shared" "third_party/video2x/third_party/ncnn-shared"
+
+      - name: Build + install libvideo2x (Release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # CMAKE_BUILD_TYPE=Release bắt buộc dù dùng generator VS multi-config:
+          # CMake của lib dựa vào biến này để chọn SPIRV.lib (Release/) và
+          # boost_program_options-vc143-mt-x64-1_86.dll khi install.
+          # Install thẳng vào third_party/video2x-install — đúng đường dẫn
+          # CMake GUI (USE_SHARED_VIDEO2X=ON) chờ libvideo2x.lib + include/.
+          # (Docs gọi thư mục này là third_party/libvideo2x-shared; CMake tại
+          # commit GUI 6.4.0 dùng video2x-install, theo CMake mới build được.)
+          cmake -S third_party/video2x -B build-lib `
+            -G "Visual Studio 17 2022" -A x64 `
+            -DVIDEO2X_USE_EXTERNAL_NCNN=OFF -DVIDEO2X_USE_EXTERNAL_SPDLOG=OFF -DVIDEO2X_USE_EXTERNAL_BOOST=OFF -DUSE_SYSTEM_NCNN=OFF `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_INSTALL_BINDIR=. `
+            -DCMAKE_INSTALL_LIBDIR=. `
+            -DCMAKE_INSTALL_DATADIR=. `
+            -DCMAKE_INSTALL_INCLUDEDIR=include `
+            "-DCMAKE_INSTALL_PREFIX=$PWD/third_party/video2x-install"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-lib --config Release --parallel --target install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build GUI Qt6 (Release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # USE_SHARED_VIDEO2X=ON: link libvideo2x.lib vừa build ở trên.
+          #   (Mặc định OFF sẽ dùng ExternalProject tự build lib nhưng không
+          #   truyền USE_SYSTEM_*=OFF xuống nên find_package(ncnn/spdlog/Boost)
+          #   fail trên máy sạch.)
+          # USE_EXTERNAL_SPDLOG=OFF: dùng spdlog header-only trong submodule
+          #   (mặc định ON đòi spdlog cài sẵn trên máy).
+          cmake -S . -B build-gui `
+            -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DUSE_SHARED_VIDEO2X=ON `
+            -DUSE_EXTERNAL_SPDLOG=OFF `
+            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-gui --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package portable folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = "dist/video2x-qt6"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+
+          Copy-Item "build-gui/Release/video2x-qt6.exe" $dist
+          # File .qm (nếu có) để cạnh exe như docs hướng dẫn
+          Get-ChildItem "build-gui" -Recurse -Filter *.qm -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item $_.FullName $dist -Force }
+
+          # Qt DLL + plugin + VC runtime
+          & "$env:QT_ROOT_DIR/bin/windeployqt.exe" --release --compiler-runtime "$dist/video2x-qt6.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # libvideo2x.dll + backend DLL (rife/realesrgan/realcugan) + ncnn.dll
+          # + ffmpeg DLL + boost dll + models/ (gồm models/rife/rife-v4.26).
+          # Bỏ include/ và *.lib (chỉ cần lúc build). Giữ video2x.exe (CLI)
+          # như gói chính thức — bỏ dòng này nếu chỉ muốn GUI.
+          Copy-Item "third_party/video2x-install/*" $dist -Recurse -Exclude include, *.lib -Force
+
+          # Kiểm tra đầu ra tối thiểu, thiếu là fail ngay tại CI
+          $required = @(
+            "$dist/video2x-qt6.exe",
+            "$dist/libvideo2x.dll",
+            "$dist/librife-ncnn-vulkan.dll",
+            "$dist/ncnn.dll",
+            "$dist/avcodec-61.dll",
+            "$dist/Qt6Widgets.dll",
+            "$dist/platforms/qwindows.dll",
+            "$dist/models/rife/rife-v4.26"
+          )
+          foreach ($p in $required) {
+            if (-not (Test-Path $p)) { throw "Missing in package: $p" }
+          }
+          Get-ChildItem $dist | Select-Object Name, Length
+
+      - name: Zip portable package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive -Path "dist/video2x-qt6" -DestinationPath "video2x-qt6-windows-amd64-custom.zip" -Force
+          Get-Item "video2x-qt6-windows-amd64-custom.zip" | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: video2x-qt6-windows-amd64-custom
+          path: video2x-qt6-windows-amd64-custom.zip
+          if-no-files-found: error
+
+      - name: Publish release with portable zip
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "custom-6.4.0-build$env:GITHUB_RUN_NUMBER"
+          gh release create $tag "video2x-qt6-windows-amd64-custom.zip" --title "Video2X Qt6 6.4.0 custom defaults (build $env:GITHUB_RUN_NUMBER)" --notes "Giao diện Video2X gốc, mặc định Frame Interpolation RIFE v4.26 x2 Scene 100, xuất MP4 vào thư mục VIDEO ĐÃ XỬ LÝ."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
