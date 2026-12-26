@@ -95,5 +95,82 @@ new2 = """    // Set extra AVOptions
 assert src.count(old2) == 1, f"anchor2 count={src.count(old2)}"
 src = src.replace(old2, new2)
 
+# --- Anchor 3: real-open failure retries libx264 in the same task --------
+# The probe (anchor 1) opens at 30 fps with no hw_device_ctx and none of
+# the task's rate-control/GOP/framerate settings, so it can pass while the
+# real open fails (seen on Quadro P620: "Using h264_nvenc" then "Cannot
+# open video encoder" on every task). Never fail the task for that: rebuild
+# the context as libx264 with the same settings and open again.
+old3 = """    // Open the encoder
+    if ((ret = avcodec_open2(enc_ctx_, encoder, nullptr)) < 0) {
+        logger()->error("Cannot open video encoder");
+        return ret;
+    }"""
+new3 = """    // Open the encoder
+    if ((ret = avcodec_open2(enc_ctx_, encoder, nullptr)) < 0) {
+        if (!using_nvenc) {
+            logger()->error("Cannot open video encoder");
+            return ret;
+        }
+        logger()->warn(
+            "h264_nvenc failed to open for this task, retrying with libx264"
+        );
+        const AVCodec *x264 = avcodec_find_encoder_by_name("libx264");
+        if (x264 == nullptr) {
+            logger()->error("Cannot open video encoder");
+            return ret;
+        }
+        AVCodecContext *retry = avcodec_alloc_context3(x264);
+        if (retry == nullptr) {
+            logger()->error("Cannot open video encoder");
+            return ret;
+        }
+        // Same task settings as the failed NVENC context, except
+        // hw_device_ctx: a non-CUDA device context is a prime suspect in
+        // the NVENC open failure and libx264 does not need it.
+        retry->width = enc_ctx_->width;
+        retry->height = enc_ctx_->height;
+        retry->pix_fmt = enc_ctx_->pix_fmt;
+        retry->time_base = enc_ctx_->time_base;
+        retry->framerate = enc_ctx_->framerate;
+        retry->bit_rate = enc_ctx_->bit_rate;
+        retry->rc_buffer_size = enc_ctx_->rc_buffer_size;
+        retry->rc_min_rate = enc_ctx_->rc_min_rate;
+        retry->rc_max_rate = enc_ctx_->rc_max_rate;
+        retry->qmin = enc_ctx_->qmin;
+        retry->qmax = enc_ctx_->qmax;
+        retry->gop_size = enc_ctx_->gop_size;
+        retry->max_b_frames = enc_ctx_->max_b_frames;
+        retry->keyint_min = enc_ctx_->keyint_min;
+        retry->refs = enc_ctx_->refs;
+        retry->thread_count = enc_ctx_->thread_count;
+        retry->delay = enc_ctx_->delay;
+        retry->color_range = enc_ctx_->color_range;
+        retry->color_primaries = enc_ctx_->color_primaries;
+        retry->color_trc = enc_ctx_->color_trc;
+        retry->colorspace = enc_ctx_->colorspace;
+        retry->chroma_sample_location = enc_ctx_->chroma_sample_location;
+        retry->sample_aspect_ratio = enc_ctx_->sample_aspect_ratio;
+        retry->flags = enc_ctx_->flags;
+        for (const auto &[opt_name, opt_value] : enc_cfg.extra_opts) {
+            std::string opt_name_str = fsutils::wstring_to_u8string(opt_name);
+            std::string opt_value_str = fsutils::wstring_to_u8string(opt_value);
+            av_opt_set(
+                retry->priv_data, opt_name_str.c_str(), opt_value_str.c_str(), 0
+            );
+        }
+        avcodec_free_context(&enc_ctx_);
+        enc_ctx_ = retry;
+        encoder = x264;
+        using_nvenc = false;
+        if ((ret = avcodec_open2(enc_ctx_, encoder, nullptr)) < 0) {
+            logger()->error("Cannot open video encoder");
+            return ret;
+        }
+        logger()->info("Using libx264 encoder (NVENC open failed)");
+    }"""
+assert src.count(old3) == 1, f"anchor3 count={src.count(old3)}"
+src = src.replace(old3, new3)
+
 path.write_text(src, encoding="utf-8")
 print(f"patched {path}: NVENC-first H.264 with libx264 fallback")
