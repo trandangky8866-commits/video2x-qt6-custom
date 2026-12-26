@@ -197,7 +197,8 @@ TaskConfigDialog::TaskConfigDialog(QWidget *parent)
 
     // Default task configuration: Frame Interpolation with RIFE v4.26,
     // frame rate multiplier 2, scene detection threshold 100,
-    // MP4 output encoded with libx264/yuv420p
+    // MP4 output encoded with libx264/yuv420p (lib tries h264_nvenc
+    // first and retries libx264 in-task if the real NVENC open fails)
     ui->interpolationSelectionComboBox->setCurrentIndex(RIFE_MODE);
     ui->rifeModelComboBox->setCurrentText("RIFE v4.26");
     ui->frameRateMultiplierSpinBox->setValue(2);
