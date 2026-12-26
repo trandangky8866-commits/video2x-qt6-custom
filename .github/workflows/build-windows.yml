@@ -116,7 +116,7 @@ jobs:
           # commit GUI 6.4.0 dùng video2x-install, theo CMake mới build được.)
           cmake -S third_party/video2x -B build-lib `
             -G "Visual Studio 17 2022" -A x64 `
-            -DVIDEO2X_USE_EXTERNAL_NCNN=OFF -DVIDEO2X_USE_EXTERNAL_SPDLOG=OFF -DVIDEO2X_USE_EXTERNAL_BOOST=OFF -DUSE_SYSTEM_NCNN=OFF `
+            -DUSE_SYSTEM_NCNN=OFF -DUSE_SYSTEM_SPDLOG=OFF -DUSE_SYSTEM_BOOST=OFF `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_INSTALL_BINDIR=. `
             -DCMAKE_INSTALL_LIBDIR=. `
