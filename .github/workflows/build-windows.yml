@@ -168,6 +168,12 @@ jobs:
           # Bỏ include/ và *.lib (chỉ cần lúc build). Giữ video2x.exe (CLI)
           # như gói chính thức — bỏ dòng này nếu chỉ muốn GUI.
           Copy-Item "third_party/video2x-install/*" $dist -Recurse -Exclude include, *.lib -Force
+          $rife426 = "$dist/models/rife/rife-v4.26"
+          New-Item -ItemType Directory -Force $rife426 | Out-Null
+          curl.exe -fsSL -o "$rife426/flownet.bin" "https://raw.githubusercontent.com/k4yt3x/video2x/master/models/rife/rife-v4.26/flownet.bin"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          curl.exe -fsSL -o "$rife426/flownet.param" "https://raw.githubusercontent.com/k4yt3x/video2x/master/models/rife/rife-v4.26/flownet.param"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Kiểm tra đầu ra tối thiểu, thiếu là fail ngay tại CI
           $required = @(
