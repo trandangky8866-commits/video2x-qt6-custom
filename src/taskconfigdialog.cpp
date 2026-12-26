@@ -494,13 +494,15 @@ std::optional<TaskConfig> TaskConfigDialog::getTaskConfig()
     // Latency and buffering
     taskConfig.encCfg.delay = ui->delaySpinBox->value();
 
-    // Parse codec
-    taskConfig.encCfg.codec = "libx264";
-    if (avcodec_find_encoder_by_name(ui->codecLineEdit->text().toUtf8().constData()) == nullptr) {
+    // Parse codec (libvideo2x pinned at 996b0bfa stores an AVCodecID, not
+    // the encoder name; the library picks the encoder by codec ID)
+    const AVCodec *encoder
+        = avcodec_find_encoder_by_name(ui->codecLineEdit->text().toUtf8().constData());
+    if (encoder == nullptr) {
         video2x::logger()->error("Invalid codec specified: '{}'.", ui->codecLineEdit->text().toStdString());
         return std::nullopt;
     }
-    taskConfig.encCfg.codec = ui->codecLineEdit->text().toStdString();
+    taskConfig.encCfg.codec = encoder->id;
 
     // Parse pix_fmt
     taskConfig.encCfg.pix_fmt = AV_PIX_FMT_NONE;
@@ -537,7 +539,13 @@ std::optional<TaskConfig> TaskConfigDialog::getTaskConfig()
         std::string value = valueItem->text().toStdString();
 
         if (!key.empty() && !value.empty()) {
+            // extra_opts holds fsutils::StringType pairs (std::wstring on Windows)
+#ifdef _WIN32
+            taskConfig.encCfg.extra_opts.emplace_back(optionItem->text().toStdWString(),
+                                                      valueItem->text().toStdWString());
+#else
             taskConfig.encCfg.extra_opts.emplace_back(key, value);
+#endif
         }
     }
 
@@ -707,8 +715,10 @@ void TaskConfigDialog::setTaskConfig(const TaskConfig &taskConfig)
     // Latency and buffering
     ui->delaySpinBox->setValue(taskConfig.encCfg.delay);
 
-    // Codec
-    ui->codecLineEdit->setText(QString::fromStdString(taskConfig.encCfg.codec));
+    // Codec (stored as AVCodecID; show the encoder the library will pick)
+    const AVCodec *encoder = avcodec_find_encoder(taskConfig.encCfg.codec);
+    ui->codecLineEdit->setText(encoder ? QString::fromUtf8(encoder->name)
+                                       : QStringLiteral("libx264"));
 
     // Pix_fmt
     if (taskConfig.encCfg.pix_fmt == AV_PIX_FMT_NONE) {
@@ -739,8 +749,13 @@ void TaskConfigDialog::setTaskConfig(const TaskConfig &taskConfig)
 
     // Populate from extra_opts
     for (const auto &kv : taskConfig.encCfg.extra_opts) {
+#ifdef _WIN32
+        QString qKey = QString::fromStdWString(kv.first);
+        QString qValue = QString::fromStdWString(kv.second);
+#else
         QString qKey = QString::fromStdString(kv.first);
         QString qValue = QString::fromStdString(kv.second);
+#endif
         QStandardItem *keyItem = new QStandardItem(qKey);
         QStandardItem *valueItem = new QStandardItem(qValue);
         m_customEncoderOptionsTableModel->appendRow({keyItem, valueItem});
